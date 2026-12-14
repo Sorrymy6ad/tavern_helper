@@ -14,12 +14,12 @@ function parseActionOptionsFromStatusBlock(statusBlock: string): ActionOptions {
   const area = statusBlock.split(/【\s*行动选项\s*】/).at(-1);
   if (!area || area === statusBlock) return {};
 
-  const body = area.split(/<\/(?:details|StatusBlocks)\s*>/i, 1)[0];
+  const body = area.split(/<\/(?:details|StatusBlocks?)\s*>/i, 1)[0];
   for (const rawLine of body.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (/╘|^TIPS\b|^【|^```/i.test(line)) break;
-    if (line.includes('════')) {
+    if (/╘|^【|^```/.test(line)) break;
+    if (/^TIPS\b/i.test(line) || line.includes('════')) {
       if (currentKey) break;
       continue;
     }
@@ -50,7 +50,7 @@ function hasActionOptions(options: ActionOptions): boolean {
 }
 
 export function parseActionOptions(message: string): ActionOptions {
-  const statusBlocks = [...message.matchAll(/<StatusBlocks\b[^>]*>([\s\S]*?)(?:<\/StatusBlocks>|$)/gi)].map(
+  const statusBlocks = [...message.matchAll(/<StatusBlocks?\b[^>]*>([\s\S]*?)(?:<\/StatusBlocks?>|$)/gi)].map(
     match => match[1],
   );
 
