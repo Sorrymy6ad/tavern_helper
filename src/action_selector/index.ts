@@ -1,58 +1,48 @@
 const ACTION_KEYS = ['A', 'B', 'C'] as const;
 const ADVANCE_BUTTON_NAME = '推进';
-const BULLET_ACTION_PATTERN = /^[-－]\s*(.+)$/;
 
 type ActionKey = (typeof ACTION_KEYS)[number];
 type ActionOptions = Partial<Record<ActionKey, string>>;
 
 function parseActionOptionsFromStatusBlock(statusBlock: string): ActionOptions {
   const options: ActionOptions = {};
-  const bulletedOptions: string[] = [];
-  const lines = statusBlock.split(/\r?\n/);
-  let inActionArea = false;
+  const bullets: ActionOptions = {};
+  let bulletIndex = 0;
   let currentKey: ActionKey | undefined;
+  let target = options;
 
-  for (const rawLine of lines) {
+  const area = statusBlock.split(/【\s*行动选项\s*】/).at(-1);
+  if (!area || area === statusBlock) return {};
+
+  const body = area.split(/<\/(?:details|StatusBlocks)\s*>/i, 1)[0];
+  for (const rawLine of body.split(/\r?\n/)) {
     const line = rawLine.trim();
-
-    if (!inActionArea) {
-      inActionArea = line.includes('【 行动选项 】');
+    if (!line) continue;
+    if (/╘|^TIPS\b|^【|^```/i.test(line)) break;
+    if (line.includes('════')) {
+      if (currentKey) break;
       continue;
     }
 
-    if (line.includes('╘')) {
-      break;
-    }
-
-    const optionMatch = line.match(/^([ABC])\s*[.．、:：]\s*(.+)$/);
-    if (optionMatch) {
-      currentKey = optionMatch[1] as ActionKey;
-      options[currentKey] = `${currentKey}. ${optionMatch[2].trim()}`;
-      continue;
-    }
-
-    const bulletMatch = line.match(BULLET_ACTION_PATTERN);
-    if (bulletMatch) {
-      bulletedOptions.push(bulletMatch[1].trim());
-      currentKey = undefined;
-      continue;
-    }
-
-    if (currentKey && line && !line.startsWith('TIPS') && !line.includes('════')) {
-      options[currentKey] = `${options[currentKey]} ${line}`;
+    const bullet = line.match(/^[-－]\s*(.+)$/);
+    const mark = (bullet?.[1] ?? line).match(/^([a-z]|\d+)\s*[.．、:：)）]\s*(.*)$/i);
+    if (mark) {
+      const label = mark[1].toUpperCase();
+      currentKey = ACTION_KEYS.find((key, index) => label === key || label === String(index + 1));
+      if (!currentKey) break;
+      target = options;
+      target[currentKey] = mark[2];
+    } else if (bullet) {
+      currentKey = ACTION_KEYS[bulletIndex++];
+      if (!currentKey) break;
+      target = bullets;
+      target[currentKey] = bullet[1];
+    } else if (currentKey) {
+      target[currentKey] = [target[currentKey], line].filter(Boolean).join(' ');
     }
   }
 
-  if (!hasActionOptions(options)) {
-    ACTION_KEYS.forEach((key, index) => {
-      const option = bulletedOptions[index];
-      if (option) {
-        options[key] = option;
-      }
-    });
-  }
-
-  return options;
+  return hasActionOptions(options) ? options : bullets;
 }
 
 function hasActionOptions(options: ActionOptions): boolean {
@@ -71,52 +61,54 @@ export function parseActionOptions(message: string): ActionOptions {
     }
   }
 
+  return parseActionOptionsFromStatusBlock(message);
+}
+
+function getLatestActionOptions(): ActionOptions {
+  const batchSize = 10;
+  for (let end = getLastMessageId(); end >= 0; end -= batchSize) {
+    const start = Math.max(0, end - batchSize + 1);
+    const latest = getChatMessages(`${start}-${end}`, { role: 'assistant', hide_state: 'unhidden' }).at(-1);
+    if (latest) return parseActionOptions(latest.message);
+  }
   return {};
 }
 
-function getLatestActionOptions(): ActionOptions | undefined {
-  const chatMessages = getChatMessages('0-{{lastMessageId}}');
-
-  for (const chatMessage of [...chatMessages].reverse()) {
-    const options = parseActionOptions(chatMessage.message);
-    if (hasActionOptions(options)) {
-      return options;
-    }
-  }
-
-  return undefined;
-}
-
 async function sendAction(key: ActionKey): Promise<void> {
-  const options = getLatestActionOptions();
-  const option = options?.[key];
+  const option = getLatestActionOptions()[key];
 
   if (!option) {
     toastr.warning(`未找到 ${key} 行动选项`);
     return;
   }
 
-  await triggerSlash(`/send ${option} | /trigger await=true`);
-}
-
-async function continueLastMessage(): Promise<void> {
-  await triggerSlash('/continue await=true');
+  await createChatMessages([{ role: 'user', message: option }]);
+  await triggerSlash('/trigger await=true');
 }
 
 function init(): void {
-  replaceScriptButtons([...ACTION_KEYS, ADVANCE_BUTTON_NAME].map(name => ({ name, visible: true })));
+  const buttons = [...ACTION_KEYS, ADVANCE_BUTTON_NAME] as const;
+  replaceScriptButtons(buttons.map(name => ({ name, visible: true })));
 
-  ACTION_KEYS.forEach(key => {
+  let busy = false;
+  for (const name of buttons) {
     eventOn(
-      getButtonEvent(key),
-      errorCatched(async () => sendAction(key)),
+      getButtonEvent(name),
+      errorCatched(async () => {
+        if (busy) return;
+        busy = true;
+        try {
+          if (name === ADVANCE_BUTTON_NAME) {
+            await triggerSlash('/continue await=true');
+          } else {
+            await sendAction(name);
+          }
+        } finally {
+          busy = false;
+        }
+      }),
     );
-  });
-
-  eventOn(
-    getButtonEvent(ADVANCE_BUTTON_NAME),
-    errorCatched(async () => continueLastMessage()),
-  );
+  }
 }
 
 $(() => {
